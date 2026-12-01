@@ -357,11 +357,11 @@ def plan_blueprint_constrained(
         )
     elif archetype == "fullstack_web":
         arch_rules = (
-            "ARQUETIPO: APLICACIÓN WEB FULL-STACK (Backend Python + Frontend `index.html`).\n"
-            "1. Genera entre 2 y 4 archivos cohesivos: módulos de lógica/modelos (si aplica), `server.py` (FastAPI o `http.server` que sirva `/` -> `index.html` y endpoints `/api/*`), `index.html`, y opcionalmente `app.js`.\n"
-            "2. PROHIBIDO usar Tkinter/PyQt/CLI en lugar de interfaz web: SIEMPRE debes incluir `index.html` con UI moderna conectada por `fetch('/api/...')`.\n"
-            "3. Asegúrate de que cada `fetch('/api/...')` en el frontend coincida 100% con una ruta real en `server.py`, y NO dupliques clases entre archivos Python (impórtalas).\n"
-            "4. `server.py` debe poder ejecutarse directamente con `python server.py` sin argumentos obligatorios.\n"
+            "ARQUETIPO: APLICACIÓN WEB FULL-STACK (Backend Python FastAPI + Frontend `index.html`).\n"
+            "1. Genera entre 2 y 4 archivos cohesivos: módulos de lógica/modelos (si aplica), `server.py` (usando **FastAPI + uvicorn** o `http.server` de stdlib — PROHIBIDO usar `flask` o `render_template`), `index.html`, y opcionalmente `app.js`.\n"
+            "2. `server.py` DEBE servir `index.html` directamente desde `Path(__file__).resolve().parent / 'index.html'` en `GET /` (usando `FileResponse` o `HTMLResponse`), NUNCA desde una subcarpeta `templates/`.\n"
+            "3. Todas las rutas de datos del backend DEBEN usar el prefijo `/api/...` (ej. `GET /api/devices`, `GET /api/traffic`, `GET /api/dns/rules`, `POST /api/dns/rules`, `DELETE /api/dns/rules/{domain}`) y coincidir 100% con los `fetch('/api/...')` del frontend.\n"
+            "4. PROHIBIDO usar Tkinter/PyQt/Flask y PROHIBIDO duplicar clases entre archivos Python (impórtalas). `server.py` debe arrancar con `uvicorn.run(app, host='127.0.0.1', port=8000)` en `if __name__ == '__main__':` sin argumentos obligatorios.\n"
             f"{glb_hint}"
         )
     else:

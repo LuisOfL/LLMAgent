@@ -38,14 +38,19 @@ from utils.net_utils import http_get_json, download_file_with_progress
 
 STARTER_MODELS = {
     "qwen2.5-coder-7b": {
-        "name": "Qwen 2.5 Coder 7B Instruct (Q4_K_M · 4.68 GB · Recomendado para código)",
+        "name": "Qwen 2.5 Coder 7B Instruct (Q4_K_M · 4.68 GB · Recomendado por defecto)",
         "filename": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
         "url": "https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf",
     },
     "qwen3-8b": {
-        "name": "Qwen 3 8B Abliterated (IQ4_XS · 4.28 GB · 100% en GPU 6GB)",
+        "name": "Qwen 3 8B Abliterated (IQ4_XS · 4.25 GB · 100% en GPU 6GB, sin censura)",
         "filename": "mlabonne_Qwen3-8B-abliterated-IQ4_XS.gguf",
         "url": "https://huggingface.co/bartowski/mlabonne_Qwen3-8B-abliterated-GGUF/resolve/main/mlabonne_Qwen3-8B-abliterated-IQ4_XS.gguf",
+    },
+    "deepseek-maple": {
+        "name": "DeepSeek-Coder-V2-Lite MAPLE Sub5GB (4.50 GB · MoE ultra rápido en 6GB VRAM)",
+        "filename": "DeepSeek-Coder-V2-Lite-MAPLE-Sub5GB.gguf",
+        "url": "https://huggingface.co/AmSach/DeepSeek-Coder-V2-Lite-Instruct-MAPLE-Sub5GB-GGUF/resolve/main/DeepSeek-Coder-V2-Lite-MAPLE-Sub5GB.gguf",
     },
     "llama-3.2-3b": {
         "name": "Llama 3.2 3B Instruct (Q4_K_M · 2.02 GB · Ligero y ultra rápido)",
@@ -53,7 +58,7 @@ STARTER_MODELS = {
         "url": "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
     },
     "qwen2.5-coder-14b": {
-        "name": "Qwen 2.5 Coder 14B Abliterated (IQ4_XS · 7.56 GB · Recomendado para apps complejas)",
+        "name": "Qwen 2.5 Coder 14B Abliterated (IQ4_XS · 7.56 GB · Alta calidad 14B)",
         "filename": "Qwen2.5-Coder-14B-Instruct-abliterated-IQ4_XS.gguf",
         "url": "https://huggingface.co/bartowski/Qwen2.5-Coder-14B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-Coder-14B-Instruct-abliterated-IQ4_XS.gguf",
     },
@@ -73,21 +78,21 @@ def has_nvidia_gpu() -> bool:
         return False
 
 
-def step_install_requirements(skip_playwright: bool = False):
+def step_install_requirements(with_playwright: bool = False):
     print("\n=== [1/3] Instalando dependencias Python ===")
     if not REQ_FILE.exists():
         print("[!] No se encontró requirements.txt, omitiendo.")
         return
     subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", str(REQ_FILE)])
     print("[OK] Dependencias Python listas.")
-    if not skip_playwright:
-        print("[*] Instalando navegador Chromium Headless para MCP-RUNTIME-VISION (Playwright)...")
+    if with_playwright:
+        print("[*] Instalando Playwright + Chromium Headless (--with-playwright)...")
         try:
+            subprocess.check_call([sys.executable, "-m", "pip", "install", "playwright>=1.45.0"])
             subprocess.check_call([sys.executable, "-m", "playwright", "install", "chromium"])
-            print("[OK] Playwright Chromium listo para QA visual real.")
+            print("[OK] Playwright Chromium listo para QA visual opcional.")
         except Exception as e:
-            print(f"[!] Aviso: No se pudo instalar Chromium de Playwright automáticamente ({e}).")
-            print("    Puedes instalarlo después con: python -m playwright install chromium")
+            print(f"[!] Aviso: No se pudo instalar Playwright/Chromium ({e}).")
 
 
 def _extract_zip_flat_to_engine(zip_path: Path):
@@ -113,7 +118,11 @@ def step_clean_installation():
     print("\n=== Limpiando instalación local de LLMAgent ===")
     if platform.system().lower().startswith("win"):
         subprocess.run(["taskkill", "/F", "/IM", "llama-server.exe"], capture_output=True)
-    for rel in (".antigravity_rag", ".audit", "__pycache__", "core/__pycache__", "utils/__pycache__", "scripts/__pycache__"):
+    for rel in (
+        ".antigravity_rag", ".audit", "__pycache__",
+        "core/__pycache__", "core/pipeline/__pycache__",
+        "mcp_servers/__pycache__", "utils/__pycache__", "scripts/__pycache__",
+    ):
         p = BASE_DIR / rel
         if p.exists():
             shutil.rmtree(p, ignore_errors=True)
@@ -225,7 +234,7 @@ def main():
     parser.add_argument("--cuda", action="store_true", help="Forzar descarga del motor llama.cpp con CUDA 12.4.")
     parser.add_argument("--model", choices=list(STARTER_MODELS.keys()), default="qwen2.5-coder-7b", help="Modelo GGUF inicial a descargar.")
     parser.add_argument("--no-model", action="store_true", help="No descargar modelo ahora (se puede descargar desde la UI).")
-    parser.add_argument("--no-playwright", action="store_true", help="Omitir instalación de Chromium Headless (Playwright).")
+    parser.add_argument("--with-playwright", action="store_true", help="Instalar también Playwright + Chromium Headless (opcional).")
     parser.add_argument("--clean", action="store_true", help="Detiene llama-server y limpia engine/, models/ y cachés para desinstalar.")
     args = parser.parse_args()
 
@@ -238,7 +247,7 @@ def main():
     print("=" * 68)
 
     force_mode = "cpu" if args.cpu else ("cuda" if args.cuda else "auto")
-    step_install_requirements(skip_playwright=args.no_playwright)
+    step_install_requirements(with_playwright=args.with_playwright)
     step_install_llama_engine(force_mode=force_mode)
     step_install_starter_model(model_key=args.model, skip_model=args.no_model)
 

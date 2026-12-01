@@ -71,12 +71,26 @@ def cleanup_local_engine_processes():
         pass
 
 
+def ensure_engine_ready():
+    """Si se clonó desde GitHub y aún no existe engine/llama-server, ejecuta setup.py automáticamente."""
+    base = Path(__file__).resolve().parent
+    is_win = sys.platform.startswith("win")
+    server_bin = base / "engine" / ("llama-server.exe" if is_win else "llama-server")
+    dll_bin = base / "engine" / "llama-server-impl.dll"
+    if not server_bin.exists() and not dll_bin.exists():
+        setup_script = base / "setup.py"
+        if setup_script.exists():
+            print("[*] Primera ejecución detectada (falta engine/llama-server). Ejecutando setup.py automáticamente...")
+            subprocess.check_call([sys.executable, str(setup_script)])
+
+
 if __name__ == "__main__":
     print("\n" + "=" * 65)
     print("      LLMAGENT - ENTORNO GGUF & AGENTES SOTA")
     print("      Auto-optimizado para cualquier PC (GPU NVIDIA o CPU)")
     print("=" * 65 + "\n")
 
+    ensure_engine_ready()
     ensure_dependencies()
     free_port_if_in_use(7860)
 

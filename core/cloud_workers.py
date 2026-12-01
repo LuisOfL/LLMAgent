@@ -501,22 +501,18 @@ def detect_code_slop_issues(code: str, file_path: str) -> List[str]:
                         if only_log_and_const_return and has_log_or_print:
                             issues.append(f"El método `{node.name}` (línea {node.lineno}) es un stub que solo imprime/loggea y devuelve una constante sin lógica real.")
 
-            # 3. Verificación de profundidad arquitectónica mínima (evitar scripts "juguete" de 40-60 líneas)
+            # 3. Verificación mínima real (solo rechazar archivos casi vacíos, sin inflar artificialmente a >140 líneas)
             fname_low = Path(file_path).name.lower()
             if fname_low != "__init__.py":
                 non_empty_lines = [
                     ln for ln in code.splitlines()
                     if ln.strip() and not ln.strip().startswith("#")
                 ]
-                num_funcs = sum(1 for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))
-                min_req_lines = 75 if fname_low in ("config.py", "models.py", "schemas.py") else 105
-                if len(non_empty_lines) < min_req_lines or num_funcs < 4:
+                num_defs = sum(1 for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+                if len(non_empty_lines) < 12 and num_defs == 0:
                     issues.append(
-                        f"Implementación demasiado corta o superficial ({len(code.splitlines())} líneas totales, "
-                        f"{len(non_empty_lines)} líneas de código real, {num_funcs} funciones/métodos). "
-                        f"Expande este módulo a grado producción (>140 líneas): conserva los nombres de clases/funciones existentes "
-                        f"y añade validación exhaustiva, gestión de estado/persistencia (JSON/SQLite), logging estructurado, "
-                        f"manejo de reintentos/errores, métricas de ejecución y métodos auxiliares completos."
+                        f"Archivo prácticamente vacío ({len(non_empty_lines)} líneas, 0 clases/funciones). "
+                        "Implementa la lógica real solicitada sin placeholders."
                     )
         except SyntaxError:
             pass
@@ -797,11 +793,16 @@ def _query_local_qwen_fast(system_prompt: str, user_prompt: str, local_port: int
         "chat_template_kwargs": {"enable_thinking": False}
     }
     collected = []
+    t_wall_start = time.time()
+    max_wall_seconds = 240.0
     try:
         req_data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=req_data, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=90) as resp:
             for raw_line in resp:
+                if (time.time() - t_wall_start) > max_wall_seconds:
+                    print(f"[Orchestrator] Corte preventivo por tiempo total ({max_wall_seconds}s) en _query_local_qwen_fast")
+                    break
                 line_s = raw_line.decode("utf-8", errors="ignore").strip()
                 if not line_s.startswith("data: "):
                     continue

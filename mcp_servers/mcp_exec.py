@@ -97,6 +97,12 @@ def _run_static_qa(args: Dict[str, Any]) -> Dict[str, Any]:
                 errors.append({"file": rel, "gate": "AST", "error": f"SyntaxError línea {se.lineno}: {se.msg}"})
             for rt in re.findall(r'["\'](/api/[a-zA-Z0-9_\-/{}]+)["\']', txt):
                 backend_routes.add(rt.rstrip("/"))
+            if re.search(r"render_template\(\s*['\"]index\.html['\"]", txt) and not (ws / "templates" / "index.html").exists():
+                errors.append({
+                    "file": rel,
+                    "gate": "PY_TEMPLATE_PATH_BUG",
+                    "error": f"`{rel}` usa `render_template('index.html')` pero no existe `templates/index.html`. Sirve `Path(__file__).resolve().parent / 'index.html'` directamente con FastAPI `FileResponse`/`HTMLResponse`."
+                })
 
         elif low.endswith((".html", ".htm")):
             checks_run.append(f"html:{rel}")

@@ -1,10 +1,10 @@
 {
   "mode": "dry-run",
-  "timestamp": "2026-11-26T05:50:49Z",
+  "timestamp": "2026-11-26T12:23:31Z",
   "total_cases": 20,
   "intent_accuracy_pct": 100.0,
   "deterministic_qa_pass_pct": 100.0,
-  "elapsed_s": 0.275,
+  "elapsed_s": 0.337,
   "results": [
     {
       "id": "01_todo_spa",

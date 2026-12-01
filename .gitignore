@@ -3,6 +3,12 @@ engine/*
 !engine/.gitkeep
 models/*
 !models/.gitkeep
+*.gguf
+*.dll
+*.exe
+*.so
+*.dylib
+benchmarks/last_report.json
 
 # Secretos, configuraciones locales y estado del usuario
 .antigravity_cloud.json

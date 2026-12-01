@@ -2,7 +2,7 @@
 
 # LLMAgent
 
-**IDE Agéntico Local con Motor GGUF, Monaco Editor, MCP Tools y Gestor de Modelos estilo LM Studio**
+**IDE Agéntico Local con Motor GGUF, Monaco Editor, Pipeline Modular de 5 Servidores MCP y Gestor de Modelos estilo LM Studio**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -13,85 +13,104 @@
 
 ---
 
-## Características principales
+## Instalación rápida desde GitHub (3 comandos)
 
-- **Editor IDE completo**: Monaco Editor con pestañas, árbol de archivos, terminal integrada, compilador y vista previa web en vivo.
-- **Agente Autónomo (`Crear Apps`)**:
-  - Planificación estructurada con gramática **GBNF** (`json_schema`) adaptada al tipo de app (**Single HTML**, **Web Estática**, **Full-Stack** o **Python**).
-  - **Codebase Vector RAG** + **Code GraphRAG** + verificación multi-compuerta **Reflexion** (AST, imports, ejecución real, integridad HTML/DOM y `node --check`).
-  - **Herramientas MCP** con *Tool Masking* por intención y *Few-Shot* dinámico (`read_file`, `write_file`, `apply_patch`, `search_web`, `download_url`, `compile_project`, etc.).
-  - **Descargador universal de archivos públicos**: busca y descarga `.glb`/`.gltf` (Khronos), imágenes (Wikimedia), papers (arXiv), videos/audio/datasets (Internet Archive) y repositorios GitHub directamente a tu proyecto.
-- **Chat Normal independiente (`Pregunta Normal`)**: hilo separado con pestañas múltiples, historial persistente en `localStorage` y vista dedicada en pestaña completa (`/static/chat.html`).
-- **Gestor de Modelos estilo LM Studio**: cambia entre tus `.gguf` locales en 1 clic, busca y descarga nuevos modelos directamente desde **Hugging Face Hub**, con auto-ajuste dinámico de capas GPU, soporte **MoE** (`-ot`) y **Speculative Decoding** automático (`--model-draft`).
-- **Privacidad y modo híbrido**: 100% local en tu GPU/CPU, con toggles opcionales para búsqueda web en vivo, **Proxy / Tor (SOCKS5)** y **Cloud Workers**.
-
----
-
-## Instalación rápida (3 pasos)
-
-Los binarios pesados de `llama.cpp` (`engine/`) y los modelos `.gguf` (`models/`) se omiten del repositorio para mantenerlo ligero; **`setup.py` descarga todo automáticamente** según tu hardware (GPU NVIDIA CUDA 12.4 o CPU):
+Los binarios pesados de `llama.cpp` (`engine/`) y los modelos `.gguf` (`models/`) **no se suben a GitHub** (están en `.gitignore`). Al correr `setup.py`, se instala todo automáticamente y **se descarga únicamente 1 modelo GGUF** listo para usar:
 
 ```bash
 # 1. Clonar el repositorio
-git clone https://github.com/TU_USUARIO/LLMAgent.git
-cd LLMAgent
+git clone https://github.com/LuisOfL/Agent_NorRestriction.git
+cd Agent_NorRestriction
 
-# 2. Instalar dependencias, motor llama.cpp y modelo GGUF inicial
+# 2. Instalar dependencias, motor llama.cpp (CUDA o CPU auto-detectado) y 1 único modelo GGUF
 python setup.py
 
 # 3. Iniciar la aplicación (abre http://127.0.0.1:7860 automáticamente)
 python run.py
 ```
 
-### Opciones de `setup.py`
+### Opción con entorno virtual aislado (`.venv`)
 
-| Comando | Descripción |
-| :--- | :--- |
-| `python setup.py` | Instala `requirements.txt`, detecta GPU/CPU, descarga `llama.cpp` y baja `Qwen 2.5 Coder 7B (4.68 GB)` |
-| `python setup.py --model llama-3.2-3b` | Instala con `Llama 3.2 3B (2.02 GB)` — ideal para PCs ligeras |
-| `python setup.py --model qwen3-8b` | Instala con `Qwen 3 8B IQ4_XS (4.28 GB)` — cabe 100% en 6 GB VRAM |
-| `python setup.py --model qwen2.5-coder-14b` | Instala con `Qwen 2.5 Coder 14B (7.56 GB)` — alta calidad en modo híbrido GPU+RAM |
-| `python setup.py --no-model` | Solo instala dependencias y motor; descarga modelos después desde el botón **Modelos** en la UI |
-| `python setup.py --cpu` | Fuerza la descarga de binarios CPU (sin CUDA) |
+- **Windows (PowerShell):**
+  ```powershell
+  git clone https://github.com/LuisOfL/Agent_NorRestriction.git
+  cd Agent_NorRestriction
+  .\install.ps1
+  .\.venv\Scripts\python.exe run.py
+  ```
+- **Linux / macOS:**
+  ```bash
+  git clone https://github.com/LuisOfL/Agent_NorRestriction.git
+  cd Agent_NorRestriction
+  bash install.sh
+  .venv/bin/python run.py
+  ```
 
 ---
 
-## Arquitectura del proyecto
+## Elegir el único modelo que descarga `setup.py`
 
-```mermaid
-flowchart LR
-    UI["Frontend (Monaco IDE + Chat Normal)"] --> API["server.py (FastAPI + SSE)"]
-    API --> CODEX["core/local_codex_engine.py (Blueprint GBNF + Reflexion)"]
-    API --> MCP["core/mcp_agent_engine.py (Tools + Universal Downloader)"]
-    API --> RAG["core/codebase_rag.py (AST Vector RAG + Code Graph)"]
-    API --> WORK["core/cloud_workers.py (Contratos + Orquestador)"]
-    API --> LLM["utils/engine_runner.py -> engine/llama-server (GGUF)"]
-```
+Por defecto `python setup.py` descarga **solo 1 modelo** (`qwen2.5-coder-7b`) y no vuelve a descargar nada si ya existe algún `.gguf` en `models/`. Puedes elegir cuál descargar pasando `--model`:
 
-### Estructura de carpetas
+| Comando | Modelo único descargado | Tamaño | Ideal para |
+| :--- | :--- | :---: | :--- |
+| `python setup.py` | `Qwen 2.5 Coder 7B (Q4_K_M)` | 4.68 GB | Uso general y código (recomendado) |
+| `python setup.py --model qwen3-8b` | `Qwen 3 8B Abliterated (IQ4_XS)` | 4.25 GB | 100% en GPU de 6 GB VRAM, sin censura |
+| `python setup.py --model deepseek-maple` | `DeepSeek-Coder-V2-Lite MAPLE` | 4.50 GB | MoE ultra rápido en 6 GB VRAM |
+| `python setup.py --model llama-3.2-3b` | `Llama 3.2 3B Instruct (Q4_K_M)` | 2.02 GB | PCs ligeras / solo CPU |
+| `python setup.py --model qwen2.5-coder-14b` | `Qwen 2.5 Coder 14B (IQ4_XS)` | 7.56 GB | Alta calidad (8+ GB VRAM o híbrido GPU+RAM) |
+| `python setup.py --model qwen3-30b-a3b` | `Qwen 3 30B-A3B MoE (Q4_K_M)` | 18.6 GB | Equipos con 24+ GB RAM (3B activos) |
+| `python setup.py --no-model` | *(Ninguno — descargar después desde la UI)* | 0 GB | Elegir modelo luego desde el menú **Modelos** |
+
+### Banderas adicionales de `setup.py`
+
+- `python setup.py --cpu` — Fuerza binarios CPU (sin CUDA).
+- `python setup.py --cuda` — Fuerza binarios NVIDIA CUDA 12.4.
+- `python setup.py --with-playwright` — Instala además Playwright + Chromium Headless para QA visual opcional.
+- `python setup.py --clean` — Detiene `llama-server`, limpia `engine/`, `models/` y cachés para poder borrar la carpeta normalmente.
+
+---
+
+## Características principales
+
+- **Editor IDE completo**: Monaco Editor con pestañas, árbol de archivos, terminal integrada, compilador y vista previa web en vivo.
+- **Clasificador de Intención de 5 Vías (`core/intent_router.py`)**:
+  1. `create_app`: Pipeline modular DAG (`PLAN -> ASSETS -> BUILD nodo-a-nodo -> QA determinista -> WIRING`).
+  2. `iterate_app`: Edición incremental quirúrgica sobre repos existentes (`get_repo_skeleton`, `read_symbol`, `patch_symbol`) sin regenerar todo desde cero.
+  3. `download_asset`: Descarga directa verificada de assets públicos (`.glb`, imágenes, datasets, PDFs).
+  4. `compile_run`: QA estático determinista y ejecución en sandbox (`MCP-EXEC`).
+  5. `answer_question`: Respuesta directa rápida del LLM.
+- **5 Servidores MCP reales (JSON-RPC 2.0 sobre `stdio`)**: `mcp_arch`, `mcp_ast`, `mcp_assets`, `mcp_exec`, `mcp_runtime_vision` (opcional bajo flag).
+- **Contexto 16k–32k con KV `q4_0` + FlashAttention** y contrato explícito de presupuesto de contexto (`core/pipeline/context_budget.py`).
+- **Benchmark automatizado de 20 apps**: `python scripts/run_benchmark.py --mode dry-run` (regresión rápida) o `--mode live`.
+
+---
+
+## Estructura del proyecto
 
 ```text
 LLMAgent/
 ├── run.py                      # Lanzador principal (http://127.0.0.1:7860)
-├── setup.py                    # Instalador 1-clic (pip + llama.cpp + modelo GGUF)
+├── setup.py                    # Instalador 1-clic (pip + llama.cpp + 1 modelo GGUF)
+├── install.ps1 / install.sh    # Instaladores rápidos con .venv (Windows / Linux / macOS)
 ├── server.py                   # Backend FastAPI, SSE, API de workspace y Hub de Modelos
-├── requirements.txt            # Dependencias Python
-├── Dockerfile                  # Contenedor opcional
-├── core/                       # Motores principales del agente
-│   ├── cloud_workers.py        # Generadores local/nube y extracción de contratos HTML/CSS/JS/PY
+├── mcp_servers.json            # Registro portable de los 5 servidores MCP
+├── requirements.txt            # Dependencias Python ligeras
+├── core/
+│   ├── intent_router.py        # Clasificador de 5 vías (create_app, iterate_app, ...)
+│   ├── mcp_orchestrator.py     # Coordinador ligero
+│   ├── mcp_client.py           # Cliente JSON-RPC 2.0 (stdio / HTTP)
+│   ├── pipeline/               # Módulos desacoplados (planner, builder, verifier, assembler, router, context_budget)
+│   ├── cloud_workers.py        # Workers local/nube y extracción de contratos
 │   ├── codebase_rag.py         # Indexación vectorial AST y Code GraphRAG
-│   ├── cybersecurity_kg.py     # Grafo de conocimiento técnico
-│   ├── local_codex_engine.py   # Clasificador de arquetipos, GBNF y verificación Reflexion
-│   ├── mcp_agent_engine.py     # Herramientas MCP, búsqueda web y descarga en streaming
-│   └── terminal_engine.py      # Terminal integrada y auditoría de dependencias
-├── utils/                      # Utilidades compartidas
-│   ├── engine_runner.py        # Cargador ctypes de llama-server-impl.dll
-│   └── net_utils.py            # Descargas SSL-safe con progreso y reanudación
-├── scripts/
-│   └── download_model.py       # Descargador CLI interactivo de modelos GGUF
-├── static/                     # Interfaz web (IDE + Chat Normal + Splash)
-├── engine/                     # Binarios de llama.cpp (generado por setup.py)
-└── models/                     # Modelos .gguf locales (generado por setup.py o la UI)
+│   └── local_codex_engine.py   # Arquetipos, GBNF y expansión quirúrgica
+├── mcp_servers/                # 5 servidores MCP aislados (arch, ast, assets, exec, runtime_vision)
+├── benchmarks/                 # Suite de evaluación de 20 apps (app_benchmark_20.json)
+├── scripts/                    # run_benchmark.py y download_model.py
+├── utils/                      # net_utils.py y engine_runner.py
+├── static/                     # Interfaz web (Monaco IDE + Chat Normal)
+├── engine/                     # Binarios llama.cpp (ignorados en Git, descargados por setup.py)
+└── models/                     # Modelos .gguf locales (ignorados en Git, descargados por setup.py)
 ```
 
 ---
@@ -99,12 +118,6 @@ LLMAgent/
 ## Requisitos recomendados
 
 - **Python**: 3.10 o superior
-- **GPU (recomendado)**: NVIDIA con **6 GB+ VRAM** (CUDA 12.4) — también funciona en **CPU** automáticamente
-- **RAM**: 16 GB recomendados (para modelos 7B–8B en GPU o 12B–14B en modo híbrido)
-- **Node.js** *(opcional)*: habilita la verificación automática de sintaxis JS (`node --check`) en el bucle Reflexion
-
----
-
-## Licencia
-
-Uso libre para desarrollo y aprendizaje local.
+- **GPU (recomendado)**: NVIDIA con **6 GB+ VRAM** (CUDA 12.4) — funciona automáticamente en **CPU** si no hay GPU
+- **RAM**: 16 GB recomendados
+- **Node.js** *(opcional)*: habilita `node --check` automático en `MCP-EXEC`
