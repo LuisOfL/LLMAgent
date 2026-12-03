@@ -20,6 +20,7 @@ Opciones:
 import argparse
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -215,24 +216,44 @@ def step_install_llama_engine(force_mode: str = "auto"):
     to_download = []
     if is_win:
         if use_cuda:
-            bin_asset = next((a for a in assets if "bin-win-cuda-12.4-x64.zip" in a.get("name", "").lower()), None)
-            if not bin_asset:
-                bin_asset = next((a for a in assets if "bin-win-cuda-cu12" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
-            cudart_asset = next((a for a in assets if "cudart-llama-bin-win-cuda-12.4-x64.zip" in a.get("name", "").lower()), None)
-            if not cudart_asset:
-                cudart_asset = next((a for a in assets if "cudart" in a.get("name", "").lower() and "win" in a.get("name", "").lower() and "12" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
-            if bin_asset:
+            # Buscar cualquier bin-win-cuda-<ver>-x64.zip (ej. 12.4, 12.8, 13.1), excluyendo cudart
+            cuda_bins = []
+            for a in assets:
+                n = a.get("name", "").lower()
+                if "cudart" in n or not n.endswith(".zip"):
+                    continue
+                m = re.search(r"bin-win-cuda-([0-9.]+)-x64\.zip$", n)
+                if m:
+                    cuda_bins.append((m.group(1), a))
+            # Preferir CUDA 12.x (máxima compatibilidad de drivers), si no tomar la versión más reciente
+            chosen_cuda = (
+                next(((v, a) for v, a in cuda_bins if v.startswith("12.")), None)
+                or (cuda_bins[-1] if cuda_bins else None)
+            )
+            if chosen_cuda:
+                c_ver, bin_asset = chosen_cuda
                 to_download.append(bin_asset)
-            if cudart_asset:
-                to_download.append(cudart_asset)
+                cudart_asset = next(
+                    (a for a in assets if "cudart" in a.get("name", "").lower() and f"cuda-{c_ver}" in a.get("name", "").lower() and "win" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")),
+                    None,
+                )
+                if not cudart_asset:
+                    cudart_asset = next(
+                        (a for a in assets if "cudart" in a.get("name", "").lower() and "win" in a.get("name", "").lower() and "x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")),
+                        None,
+                    )
+                if cudart_asset:
+                    to_download.append(cudart_asset)
         elif use_vulkan:
-            vk_asset = next((a for a in assets if "bin-win-vulkan-x64.zip" in a.get("name", "").lower()), None)
+            vk_asset = next((a for a in assets if "bin-win-vulkan-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
             if vk_asset:
                 to_download.append(vk_asset)
         if not to_download:
-            cpu_asset = next((a for a in assets if "bin-win-cpu-x64.zip" in a.get("name", "").lower()), None)
-            if cpu_asset:
-                to_download.append(cpu_asset)
+            vk_fallback = next((a for a in assets if "bin-win-vulkan-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
+            cpu_asset = next((a for a in assets if "bin-win-cpu-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
+            chosen_fb = vk_fallback if (use_cuda and vk_fallback) else (cpu_asset or vk_fallback)
+            if chosen_fb:
+                to_download.append(chosen_fb)
     elif platform.system().lower() == "darwin":
         mac_asset = next((a for a in assets if "bin-macos-arm64" in a.get("name", "").lower() and a.get("name", "").lower().endswith((".zip", ".tar.gz"))), None)
         if mac_asset:
@@ -264,6 +285,11 @@ def step_install_llama_engine(force_mode: str = "auto"):
             _extract_archive_flat_to_engine(archive_file)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    if not server_bin.exists():
+        print(f"[ERROR] Tras extraer la release {tag}, no se encontró {server_bin.name} en engine/.")
+        print("        Descarga manualmente el .zip de llama.cpp (ej. bin-win-cuda o bin-win-vulkan) en engine/.")
+        sys.exit(1)
 
     if not is_win and server_bin.exists():
         os.chmod(server_bin, 0o755)
