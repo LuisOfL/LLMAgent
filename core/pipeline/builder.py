@@ -12,6 +12,7 @@ from core.cloud_workers import (
     verify_and_heal_code,
     auto_fix_common_python_issues,
     _heal_code_with_local_qwen,
+    _query_local_qwen_fast,
     extract_pure_code_from_llm,
 )
 from core.pipeline.context_budget import ContextBudgetContract, ContextSection, DEFAULT_CONTEXT_BUDGET_TOKENS
@@ -221,6 +222,65 @@ class IncrementalIterator:
                 return sym
         return None
 
+    @staticmethod
+    def _parse_search_replace_blocks(raw_resp: str) -> List[Dict[str, str]]:
+        """Extrae bloques quirúrgicos <<<<<<< SEARCH ... ======= ... >>>>>>> REPLACE de la respuesta del LLM."""
+        if not raw_resp:
+            return []
+        blocks: List[Dict[str, str]] = []
+        pattern = re.compile(
+            r"<<<<<<<\s*SEARCH\s*\r?\n([\s\S]*?)\r?\n=======\s*\r?\n([\s\S]*?)\r?\n>>>>>>>\s*REPLACE",
+            re.IGNORECASE,
+        )
+        for m in pattern.finditer(raw_resp):
+            s_txt = m.group(1)
+            r_txt = m.group(2)
+            if s_txt.strip():
+                blocks.append({"search": s_txt, "replace": r_txt})
+        return blocks
+
+    def _try_surgical_search_replace(
+        self,
+        ws_str: str,
+        rel_path: str,
+        target_fp: Path,
+        user_query: str,
+        assets_note: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Intenta aplicar un parche quirúrgico real (SEARCH/REPLACE) sin reescribir el archivo entero."""
+        if not target_fp.exists():
+            return None
+        current_src = target_fp.read_text(encoding="utf-8", errors="replace")
+        if len(current_src.splitlines()) < 35:
+            return None
+
+        sys_p = (
+            "Eres un editor de código QUIRÚRGICO estilo Cursor.\n"
+            "PROHIBIDO reescribir el archivo completo. Devuelve ÚNICAMENTE de 1 a 3 bloques exactos con el formato:\n"
+            "<<<<<<< SEARCH\n"
+            "[líneas EXACTAS copiadas del archivo actual]\n"
+            "=======\n"
+            "[solo las líneas modificadas o añadidas]\n"
+            ">>>>>>> REPLACE\n"
+            "Regla de oro: conserva intacto el resto del archivo; incluye solo 2-4 líneas de contexto exacto en SEARCH."
+        )
+        user_p = (
+            f"ARCHIVO OBJETIVO: `{rel_path}`\n"
+            f"CAMBIO SOLICITADO: {user_query}\n"
+            f"{assets_note}\n"
+            f"CONTENIDO ACTUAL DE `{rel_path}` (NO lo reescribas completo, usa solo bloques SEARCH/REPLACE):\n"
+            f"{current_src[:14000]}"
+        )
+        raw_patch = _query_local_qwen_fast(sys_p, user_p, local_port=self.local_port, max_tokens=2048)
+        edits = self._parse_search_replace_blocks(raw_patch)
+        if not edits:
+            return None
+        res = call_mcp_json(
+            "mcp__mcp_ast__apply_search_replace",
+            {"workspace_dir": ws_str, "file_path": rel_path, "edits": edits},
+        )
+        return res if res.get("success") else None
+
     def iterate(
         self,
         user_query: str,
@@ -311,14 +371,29 @@ class IncrementalIterator:
                     yield {"type": "file_code", "path": rel_path, "code": full_updated}
                     continue
 
-            # Edición incremental de archivo completo preservando el resto del repo
+            # 1. Intentar parcheo QUIRÚRGICO SEARCH/REPLACE real (sin reescribir el archivo entero!)
             yield {
                 "type": "step",
                 "id": f"iter_patch_{idx}",
                 "status": "running",
-                "title": f"[ITERATE 2/3] Actualizando {rel_path}...",
-                "detail": "Aplicando cambio incremental preservando contratos existentes",
+                "title": f"[ITERATE 2/3] Parcheo quirúrgico SEARCH/REPLACE en {rel_path}...",
+                "detail": "Modificando únicamente las líneas necesarias sin regenerar el archivo",
             }
+            sr_res = self._try_surgical_search_replace(ws_str, rel_path, target_fp, user_query, assets_note)
+            if sr_res and sr_res.get("success"):
+                patched_src = target_fp.read_text(encoding="utf-8", errors="replace")
+                modified_files.append(rel_path)
+                yield {
+                    "type": "step",
+                    "id": f"iter_patch_{idx}",
+                    "status": "done",
+                    "title": f"[ITERATE 2/3] Parche quirúrgico aplicado a {rel_path} (+{sr_res.get('lines_added', 0)} / -{sr_res.get('lines_removed', 0)} líneas)",
+                    "detail": f"{sr_res.get('blocks_applied', 1)} bloque(s) exacto(s) | resto del archivo intacto ({sr_res.get('total_lines', 0)} líneas totales)",
+                }
+                yield {"type": "file_code", "path": rel_path, "code": patched_src}
+                continue
+
+            # 2. Respaldo solo si el archivo es pequeño (<35 líneas) o el bloque SEARCH no coincidió
             f_spec = {
                 "path": rel_path,
                 "description": f"Actualización incremental de {rel_path}",

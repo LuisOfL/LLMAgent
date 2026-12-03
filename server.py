@@ -13,6 +13,7 @@ import sys
 import re
 import json
 import time
+import atexit
 import signal
 import subprocess
 import threading
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import Optional, Dict, Any, List
 
 import psutil
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -55,11 +56,18 @@ from core.local_codex_engine import (
     expand_stub_functions_surgically,
     reflexion_verify_and_heal_project,
 )
+from core.checkpoint_manager import CheckpointManager
+from core.preview_runtime import preview_runtime_manager
+from core.doc_rag import DocumentRAGStore
+from core.custom_agents import CustomAgentManager
 
 BASE_DIR = Path(__file__).resolve().parent
 ENGINE_DIR = BASE_DIR / "engine"
 MODELS_DIR = BASE_DIR / "models"
 MODELS_DIR.mkdir(exist_ok=True)
+
+doc_rag_store = DocumentRAGStore(BASE_DIR / ".llmagent_docs.db")
+custom_agent_manager = CustomAgentManager(BASE_DIR / ".llmagent_agents.db")
 
 app = FastAPI(title="LLMAgent — Local GGUF IDE & Autonomous Agent")
 
@@ -616,6 +624,25 @@ def write_workspace_file(req: WriteFileRequest):
                 "patched": False,
                 "message": f"Bloqueado: '{req.content.strip()[:40]}' parece un comando o salida de terminal, no el código de {req.path}."
             }
+
+        # Protección contra sobrescritura destructiva de un archivo grande con un fragmento/snippet incompleto del chat
+        if target.exists() and not req.force and not has_search_block:
+            existing_txt = target.read_text(encoding="utf-8", errors="replace")
+            old_lines = len(existing_txt.splitlines())
+            new_lines = len(req.content.splitlines())
+            is_truncated_html = (
+                target.suffix.lower() in (".html", ".htm")
+                and old_lines >= 20
+                and ("</html>" not in req.content.lower())
+            )
+            is_shrunk_snippet = (old_lines >= 40 and new_lines < max(20, int(old_lines * 0.45)))
+            if is_truncated_html or is_shrunk_snippet:
+                return {
+                    "success": False,
+                    "path": req.path,
+                    "patched": False,
+                    "message": f"Protección activa: bloqueada sobrescritura destructiva de {req.path} ({old_lines} líneas → {new_lines} líneas incompletas). Usa 'Forzar guardado' solo si realmente deseas reemplazarlo."
+                }
 
         # Guardado normal (archivo nuevo o sobreescritura completa)
         clean_content = req.content
@@ -1461,11 +1488,11 @@ def _auto_load_default_model():
     except Exception:
         pass
 
-import atexit
-import signal
-
-
 def _cleanup_child_processes(*_args):
+    try:
+        preview_runtime_manager.stop()
+    except Exception:
+        pass
     try:
         mcp_client_manager.close_all()
     except Exception:
@@ -1483,6 +1510,7 @@ atexit.register(_cleanup_child_processes)
 def on_startup():
     threading.Thread(target=_auto_load_default_model, daemon=True).start()
     threading.Thread(target=mcp_client_manager.reload_servers, daemon=True).start()
+    custom_agent_manager.start_scheduler(lambda: workspace.current_dir, lambda: state.port)
 
 @app.on_event("shutdown")
 def on_shutdown():
@@ -2570,6 +2598,15 @@ async def chat_proxy(chat_req: ChatCompletionRequest):
             if last_user_text:
                 break
 
+    # RAG Universal de Documentos (PDF, DOCX, CSV, MD, TXT) en SQLite con citas de página
+    if last_user_text:
+        try:
+            doc_ctx = doc_rag_store.build_context_block(last_user_text, top_k=4)
+            if doc_ctx:
+                context_parts.append(doc_ctx)
+        except Exception:
+            pass
+
     # =========================================================================
     # SALTO AL SOTA: BUCLE AGÉNTICO REACT / MCP + CODEBASE VECTOR RAG
     # =========================================================================
@@ -2989,6 +3026,14 @@ async def chat_proxy(chat_req: ChatCompletionRequest):
             # =========================================================================
             if (orchestrate_cloud or orchestrate_local) and last_user_text:
                 final_files: List[str] = []
+                # Auto-checkpoint antes de modificar/generar archivos para Diff visual y Rollback en 1 clic
+                try:
+                    cp_info = CheckpointManager(workspace.current_dir).create_checkpoint(
+                        label=f"{'Iterar' if agent_intent == 'iterate_app' else 'Crear'}: {last_user_text[:64]}"
+                    )
+                    yield f"data: {json.dumps({'type': 'checkpoint_created', 'checkpoint': cp_info})}\n\n"
+                except Exception:
+                    pass
                 ctx_budget = max(16384, int(state.ctx_size or 16384))
                 if agent_intent == "iterate_app":
                     pipeline_stream = run_incremental_iteration(
@@ -3035,207 +3080,6 @@ async def chat_proxy(chat_req: ChatCompletionRequest):
                         yield f"data: {json.dumps({'type': 'mcp_tool_event', 'tools': [{'tool': 'write_file', 'summary': f'MCP-AST escribió {f_p}'}], 'workspace_changed': True})}\n\n"
                     elif ev_type == "done":
                         yield f"data: {json.dumps({'type': 'orchestrator_step', 'id': 'project_complete', 'status': 'done', 'title': f'Entrega lista en Monaco + Preview ({len(final_files)} archivo(s))', 'detail': ev.get('summary', '')})}\n\n"
-
-                total_time = max(time.time() - start_t, 0.001)
-                speed = round(token_count / total_time, 2)
-                meta_event = {
-                    "type": "meta",
-                    "tokens": token_count,
-                    "total_time_s": round(total_time, 2),
-                    "tokens_per_sec": speed,
-                    "ttft_ms": 120,
-                    "finish_reason": "stop"
-                }
-                yield f"data: {json.dumps(meta_event)}\n\n"
-                yield "data: [DONE]\n\n"
-                return
-
-            if False and (orchestrate_cloud or orchestrate_local) and last_user_text:
-                yield f"data: {json.dumps({'type': 'orchestrator_step', 'id': 'plan_start', 'status': 'running', 'title': 'Cerebro Local Codex (GBNF JSON Schema): Diseñando arquitectura por capas...', 'detail': 'Decodificación gramatical estricta de módulos, contratos AST y dependencias topológicas'})}\n\n"
-
-                # Paso 1: Blueprint Arquitectónico con Decodificación Restringida GBNF JSON Schema
-                plan_raw, plan_files = plan_blueprint_constrained(
-                    last_user_text,
-                    local_port=state.port,
-                    workspace_dir=workspace.current_dir,
-                    active_file=active_p
-                )
-                
-                # Paso 2: dependency_resolver (Verifica qué archivos existen y cuáles faltan en el repo)
-                dep_info = dependency_resolver(workspace.current_dir, plan_files)
-                audit_logger("plan_generated", {
-                    "query": last_user_text,
-                    "planned_files": [f["path"] for f in plan_files],
-                    "dependency_status": dep_info
-                })
-
-                planned_summary_items = []
-                for f in plan_files:
-                    is_existing = f['path'] in dep_info.get("existing", [])
-                    tag = "actualizar" if is_existing else "nuevo"
-                    planned_summary_items.append({
-                        "path": f["path"],
-                        "action": tag,
-                        "description": f["description"]
-                    })
-
-                yield f"data: {json.dumps({'type': 'orchestrator_step', 'id': 'plan_start', 'status': 'done', 'title': f'Arquitectura planificada ({len(plan_files)} archivos en el repositorio)', 'files': planned_summary_items})}\n\n"
-
-                # Acumulador de firmas y contratos reales SOLO de los archivos de esta aplicación
-                # (evita contaminar una app nueva con clases viejas que quedaron en la misma carpeta)
-                is_modifying_existing = any(kw in last_user_text.lower() for kw in ("repara", "corrige", "arregla", "modifica", "mejora el proyecto", "actualiza"))
-                ws_initial_sigs, _ = collect_workspace_signatures(workspace.current_dir) if is_modifying_existing else ("", [])
-                built_signatures: List[str] = [ws_initial_sigs] if ws_initial_sigs else []
-
-                total_files = len(plan_files)
-                for idx, f in enumerate(plan_files, 1):
-                    if state.abort_requested:
-                        break
-
-                    step_id = f"build_file_{idx}"
-                    f_path = f["path"]
-                    live_graph_info = code_arch_graph.analyze_workspace_graph(workspace.current_dir)
-                    live_graph_ctx = live_graph_info.get("prompt_context", "")
-                    current_context_sigs = "\n".join(
-                        [s for s in built_signatures if s.strip()]
-                        + ([live_graph_ctx] if live_graph_ctx else [])
-                    )
-
-                    used_recovery = False
-                    if orchestrate_cloud:
-                        step_title_run = f"[{idx}/{total_files}] Orquestador enviando instrucciones a AWS Bedrock para {f_path}..."
-                        yield f"data: {json.dumps({'type': 'orchestrator_step', 'id': step_id, 'status': 'running', 'title': step_title_run, 'detail': f['description']})}\n\n"
-
-                        # Prompt que entra a Bedrock: "Hola genera esto" + instrucciones de código + firmas reales
-                        bedrock_prompt = build_bedrock_worker_prompt(
-                            f,
-                            general_context=current_context_sigs,
-                            workspace_dir=workspace.current_dir
-                        )
-                        ok, resp = call_cloud_worker(bedrock_prompt, cloud_cfg, bypass_desensitize=True)
-
-                        # Si Bedrock rechaza por moderación ética o falla: recovery_handler asume el control
-                        if (not ok) or (not resp) or is_refusal_response(resp):
-                            used_recovery = True
-                            step_title_rec = f"[{idx}/{total_files}] Recovery Handler: Qwen Local codificando {f_path} (respaldo sin censura)..."
-                            yield f"data: {json.dumps({'type': 'orchestrator_step', 'id': step_id, 'status': 'running', 'title': step_title_rec, 'detail': 'AWS Bedrock activó moderación ética; el modelo local asume la construcción'})}\n\n"
-                            ok_loc, resp = recovery_handler(
-                                f,
-                                failure_reason="Bedrock refusal/error",
-                                local_port=state.port,
-                                general_context=current_context_sigs,
-                                workspace_dir=workspace.current_dir
-                            )
-                            if not ok_loc or not resp:
-                                resp = f"# Implementación de {f['path']}\n# Generado como parte de {f['description']}\n"
-                        builder_label = "Qwen Local (Recovery)" if used_recovery else f"AWS Bedrock ({cloud_worker_used})"
-                    else:
-                        step_title_run = f"[{idx}/{total_files}] Orquestador Local Qwen construyendo {f_path}..."
-                        yield f"data: {json.dumps({'type': 'orchestrator_step', 'id': step_id, 'status': 'running', 'title': step_title_run, 'detail': f['description']})}\n\n"
-                        ok_loc, resp = generate_file_with_local_orchestrator(
-                            f,
-                            local_port=state.port,
-                            general_context=current_context_sigs,
-                            workspace_dir=workspace.current_dir
-                        )
-                        if not ok_loc or not resp:
-                            resp = f"# Implementación de {f['path']}\n# Generado como parte de {f['description']}\n"
-                        builder_label = "Qwen Local (100% Privado)"
-
-                    # Paso 3: Verificación AST, Detector Anti-Slop, Expansión Quirúrgica de Funciones y Auto-Reparación
-                    pure_code, is_valid_syntax, verify_note = verify_and_heal_code(
-                        resp,
-                        f,
-                        cloud_cfg,
-                        local_port=state.port,
-                        workspace_dir=workspace.current_dir,
-                        sibling_signatures=current_context_sigs,
-                        use_cloud=orchestrate_cloud
-                    )
-
-                    # Paso 3b (SOTA para modelos 8B/9B): Expansión Quirúrgica AST a Nivel de Función si quedó algún stub puntual
-                    if f_path.lower().endswith(".py") and is_valid_syntax:
-                        pure_code, expanded_fns = expand_stub_functions_surgically(
-                            pure_code,
-                            f,
-                            local_port=state.port,
-                            sibling_signatures=current_context_sigs,
-                            max_functions=4
-                        )
-                        if expanded_fns:
-                            pure_code = auto_fix_common_python_issues(pure_code, f_path, workspace_dir=workspace.current_dir)
-                            verify_note = f"{verify_note} + Expansión quirúrgica AST ({', '.join(expanded_fns)})"
-
-                    # Extraer firmas reales del archivo recién construido para los siguientes módulos
-                    new_sig = extract_module_signatures(f["path"], pure_code)
-                    if new_sig:
-                        built_signatures.append(new_sig)
-
-                    # Registrar auditoría de construcción de archivo
-                    audit_logger("file_built", {
-                        "file": f["path"],
-                        "builder": builder_label,
-                        "syntax_verified": is_valid_syntax,
-                        "verify_note": verify_note,
-                        "status": "success"
-                    })
-
-                    # Formatear en bloque limpio ```file:ruta/nombre.ext sin fences internos corruptos
-                    file_code_block = f"```file:{f['path']}\n{pure_code}\n```"
-
-                    # Guardar físicamente en el repositorio del usuario
-                    save_file_to_workspace(workspace.current_dir, f['path'], pure_code)
-
-                    # Actualizar estado en el orquestador (paso gris completado)
-                    step_title_done = f"[{idx}/{total_files}] {f_path} generado por {builder_label}"
-                    yield f"data: {json.dumps({'type': 'orchestrator_step', 'id': step_id, 'status': 'done', 'title': step_title_done, 'detail': verify_note})}\n\n"
-
-                    # Transmitir el código generado al chat (se mostrará en un combo box desplegable)
-                    for chunk in _chunk_text(file_code_block + "\n\n", 180):
-                        if state.abort_requested:
-                            break
-                        token_count += max(1, len(chunk) // 4)
-                        yield f"data: {json.dumps({'choices': [{'delta': {'content': chunk}}]})}\n\n"
-                        time.sleep(0.006)
-
-                # Pase final de Integración Cruzada entre todos los módulos recién creados
-                for f_item in plan_files:
-                    fp_rel = f_item.get("path", "")
-                    if fp_rel.lower().endswith(".py"):
-                        full_fp = (workspace.current_dir / fp_rel).resolve()
-                        if full_fp.exists():
-                            try:
-                                cur_txt = full_fp.read_text(encoding="utf-8", errors="replace")
-                                linked_txt = auto_fix_common_python_issues(cur_txt, fp_rel, workspace_dir=workspace.current_dir)
-                                if linked_txt != cur_txt:
-                                    full_fp.write_text(linked_txt, encoding="utf-8")
-                            except Exception:
-                                pass
-
-                # Paso 4 (Reflexion Shinn et al.): Verificación Multi-Compuerta (Code GraphRAG + Imports + Ejecución Real) + Memoria Episódica
-                yield f"data: {json.dumps({'type': 'orchestrator_step', 'id': 'runtime_verify', 'status': 'running', 'title': 'Motor Reflexion (3 Compuertas): Verificando Code GraphRAG, Imports y Ejecución Real...', 'detail': 'Detecta aristas rotas, prueba imports y ejecuta main.py con auto-reparación episódica'})}\n\n"
-                rt_report = reflexion_verify_and_heal_project(
-                    plan_files,
-                    workspace.current_dir,
-                    cloud_cfg,
-                    local_port=state.port,
-                    use_cloud=orchestrate_cloud,
-                    max_rounds=3
-                )
-                rt_title = f"Reflexion aprobado (0 errores | {rt_report.get('rounds_used', 0)} rondas de cura)" if rt_report.get("success") else "Reflexion completado con avisos"
-                yield f"data: {json.dumps({'type': 'orchestrator_step', 'id': 'runtime_verify', 'status': 'done', 'title': rt_title, 'detail': rt_report.get('summary', '')})}\n\n"
-
-                # Si algún archivo fue auto-reparado por el Runtime Healer, emitir su versión final limpia
-                for healed_rel in rt_report.get("healed_files", []):
-                    h_fp = (workspace.current_dir / healed_rel).resolve()
-                    if h_fp.exists():
-                        h_code = h_fp.read_text(encoding="utf-8", errors="replace")
-                        h_block = f"\n> 🔧 **[Auto-Reparación Runtime aplicada a `{healed_rel}`]**\n```file:{healed_rel}\n{h_code}\n```\n\n"
-                        for chunk in _chunk_text(h_block, 180):
-                            yield f"data: {json.dumps({'choices': [{'delta': {'content': chunk}}]})}\n\n"
-
-                # Paso final en gris
-                yield f"data: {json.dumps({'type': 'orchestrator_step', 'id': 'project_complete', 'status': 'done', 'title': f'Proyecto completado ({len(plan_files)} archivos verificados en AST + Runtime)', 'detail': 'Listo para abrir en el editor o ejecutar en la terminal integrada'})}\n\n"
 
                 total_time = max(time.time() - start_t, 0.001)
                 speed = round(token_count / total_time, 2)
@@ -3522,6 +3366,132 @@ def abort_chat_stream():
     except Exception:
         pass
     return {"success": True}
+
+# ==============================================================================
+# 1. CHECKPOINTS & DIFF VISUAL EN MONACO (ROLLBACK EN 1 CLIC)
+# ==============================================================================
+
+class CheckpointCreateReq(BaseModel):
+    label: Optional[str] = "Snapshot manual"
+
+class CheckpointRestoreReq(BaseModel):
+    path: Optional[str] = None
+
+@app.get("/api/checkpoints")
+def api_list_checkpoints():
+    mgr = CheckpointManager(workspace.current_dir)
+    return {"success": True, "checkpoints": mgr.list_checkpoints()}
+
+@app.post("/api/checkpoints/create")
+def api_create_checkpoint(req: CheckpointCreateReq):
+    mgr = CheckpointManager(workspace.current_dir)
+    cp = mgr.create_checkpoint(label=req.label or "Snapshot manual")
+    return {"success": True, "checkpoint": cp}
+
+@app.get("/api/checkpoints/{cp_id}/diff")
+def api_checkpoint_diff(cp_id: str, path: Optional[str] = None):
+    mgr = CheckpointManager(workspace.current_dir)
+    return mgr.get_diff(cp_id, rel_path=path)
+
+@app.post("/api/checkpoints/{cp_id}/restore")
+def api_checkpoint_restore(cp_id: str, req: Optional[CheckpointRestoreReq] = None):
+    mgr = CheckpointManager(workspace.current_dir)
+    rel = req.path if req else None
+    return mgr.restore_checkpoint(cp_id, rel_path=rel)
+
+
+# ==============================================================================
+# 2. LIVE APP PREVIEW CON AUTO-ARRANQUE DE BACKEND + CAPTURA DE ERRORES
+# ==============================================================================
+
+class PreviewErrorReq(BaseModel):
+    error: str
+
+@app.post("/api/preview/start")
+def api_preview_start():
+    return preview_runtime_manager.start(workspace.current_dir)
+
+@app.post("/api/preview/stop")
+def api_preview_stop():
+    return preview_runtime_manager.stop()
+
+@app.get("/api/preview/status")
+def api_preview_status():
+    return preview_runtime_manager.status()
+
+@app.post("/api/preview/report_error")
+def api_preview_report_error(req: PreviewErrorReq):
+    preview_runtime_manager.record_client_error(req.error)
+    return {"success": True, "repair_prompt": f"Corrige el siguiente error detectado en la vista previa en vivo:\n{req.error[:800]}"}
+
+
+# ==============================================================================
+# 3. RAG UNIVERSAL DE DOCUMENTOS (PDF, DOCX, CSV, MD, TXT) EN SQLITE
+# ==============================================================================
+
+class DocQueryReq(BaseModel):
+    query: str
+    top_k: int = 5
+
+@app.post("/api/docs/upload")
+async def api_docs_upload(file: UploadFile = File(...)):
+    raw = await file.read()
+    return doc_rag_store.ingest_bytes(file.filename or "documento.txt", raw)
+
+@app.get("/api/docs/list")
+def api_docs_list():
+    return {"success": True, "documents": doc_rag_store.list_documents()}
+
+@app.delete("/api/docs/{doc_name}")
+def api_docs_delete(doc_name: str):
+    return doc_rag_store.delete_document(doc_name)
+
+@app.post("/api/docs/query")
+def api_docs_query(req: DocQueryReq):
+    hits = doc_rag_store.query(req.query, top_k=req.top_k)
+    return {"success": True, "hits": hits}
+
+
+# ==============================================================================
+# 4. AGENTES PERSONALIZADOS CON MEMORIA PERSISTENTE Y TAREAS PROGRAMADAS
+# ==============================================================================
+
+class CustomAgentReq(BaseModel):
+    id: Optional[str] = None
+    name: str
+    role: Optional[str] = ""
+    system_prompt: str
+    task_prompt: str
+    memory_notes: Optional[str] = ""
+    output_format: Optional[str] = "markdown"
+    schedule_minutes: Optional[int] = 0
+    enabled: Optional[bool] = False
+
+class AgentRunReq(BaseModel):
+    extra_input: Optional[str] = ""
+
+@app.get("/api/agents")
+def api_agents_list():
+    return {"success": True, "agents": custom_agent_manager.list_agents()}
+
+@app.post("/api/agents")
+def api_agents_save(req: CustomAgentReq):
+    return custom_agent_manager.save_agent(req.model_dump())
+
+@app.delete("/api/agents/{agent_id}")
+def api_agents_delete(agent_id: str):
+    return custom_agent_manager.delete_agent(agent_id)
+
+@app.post("/api/agents/{agent_id}/run")
+def api_agents_run(agent_id: str, req: Optional[AgentRunReq] = None):
+    extra = req.extra_input if req else ""
+    return custom_agent_manager.run_agent(
+        agent_id=agent_id,
+        workspace_dir=workspace.current_dir,
+        local_port=state.port,
+        extra_input=extra,
+    )
+
 
 # Servir archivos estáticos del frontend
 STATIC_DIR = BASE_DIR / "static"

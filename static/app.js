@@ -1892,6 +1892,8 @@ document.addEventListener("DOMContentLoaded", () => {
       lastAssistantMsgContent = "";
       lastAssistantThinking = "";
       lastAssistantOrchestratorSteps = [];
+      window._lastTurnCheckpointId = null;
+      window._turnWrittenByMcp = false;
       const divInfo = appendAgentMsg("assistant", "", null, runThreadEl);
       lastAssistantMsgDiv = divInfo.wrapper;
       bubble = divInfo.bubble;
@@ -2018,8 +2020,14 @@ document.addEventListener("DOMContentLoaded", () => {
               continue;
             }
 
+            if (parsed.type === "checkpoint_created" && parsed.checkpoint && parsed.checkpoint.id) {
+              window._lastTurnCheckpointId = parsed.checkpoint.id;
+              continue;
+            }
+
             if (parsed.type === "mcp_tool_event") {
               if (parsed.workspace_changed || (parsed.tools && parsed.tools.some(t => ["download_url", "write_file", "apply_patch", "delete_file"].includes(t.tool)))) {
+                window._turnWrittenByMcp = true;
                 loadWorkspace().catch(() => {});
               }
               if (parsed.tools && parsed.tools.length > 0) {
@@ -2417,6 +2425,22 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // EXTRACTOR Y GUARDADOR AUTOMÁTICO DE ARCHIVOS (ESTILO ANTIGRAVITY)
   async function extractAndSaveAgentFiles(fullText, bubbleContainer) {
+    // Si el orquestador MCP-AST ya escribió los archivos en disco en este turno,
+    // NO re-escribir desde el texto del chat (evita alertas duplicadas y re-guardados).
+    if (window._turnWrittenByMcp) {
+      await loadWorkspace();
+      if (activeFilePath && openTabs.has(activeFilePath)) {
+        openFileInEditor(activeFilePath, true);
+      }
+      if (window._lastTurnCheckpointId && typeof window.renderInlineCheckpointDiffCards === "function") {
+        window.renderInlineCheckpointDiffCards(bubbleContainer, window._lastTurnCheckpointId, (p) => {
+          loadWorkspace().catch(() => {});
+          if (p && openTabs.has(p)) openFileInEditor(p, true);
+        });
+      }
+      return;
+    }
+
     const detectedFiles = parseCodeBlocks(fullText);
 
     let savedFiles = [];
@@ -2576,8 +2600,17 @@ document.addEventListener("DOMContentLoaded", () => {
           autoFixBtn.style.borderColor = "rgba(239, 68, 68, 0.4)";
           autoFixBtn.innerHTML = `${svgIcon("bolt", 11)}<span>Auto-reparar</span>`;
           autoFixBtn.addEventListener("click", () => {
-            agentTextarea.value = `Corrige el error de sintaxis en '${fPath}': ${comp.message || comp.error}. Genera el bloque completo o parche corregido usando \`\`\`file:${fPath}.`;
-            startAgentGeneration();
+            if (isGenerating) {
+              if (typeof showToast === "function") {
+                showToast("Espera a que termine la generación actual antes de auto-reparar.", "warn");
+              }
+              return;
+            }
+            if (currentMode !== "agent" && typeof setMode === "function") {
+              setMode("agent");
+            }
+            agentTextarea.value = `Corrige el error de sintaxis en '${fPath}': ${comp.message || comp.error}. Devuelve el código corregido completo.`;
+            handleAgentSend();
           });
           card.appendChild(autoFixBtn);
         }
@@ -2595,6 +2628,14 @@ document.addEventListener("DOMContentLoaded", () => {
         } else if (idx === 0) {
           openFileInEditor(fPath);
         }
+      });
+    }
+
+    // Mostrar tarjetas inline de Diff (+N / -M líneas) y botones Revertir estilo Antigravity directo en el chat
+    if (window._lastTurnCheckpointId && typeof window.renderInlineCheckpointDiffCards === "function") {
+      window.renderInlineCheckpointDiffCards(bubbleContainer, window._lastTurnCheckpointId, (p) => {
+        loadWorkspace().catch(() => {});
+        if (p && openTabs.has(p)) openFileInEditor(p, true);
       });
     }
   }

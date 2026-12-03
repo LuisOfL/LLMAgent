@@ -1045,7 +1045,7 @@ def build_bedrock_worker_prompt(
             try:
                 old_txt = target_f.read_text(encoding="utf-8", errors="replace").strip()
                 if old_txt:
-                    existing_ref = f"\nCÓDIGO ACTUAL DE `{path}` EN EL REPOSITORIO (MEJÓRALO Y ELIMINA CUALQUIER PLACEHOLDER O STUB):\n{sanitize_terms(old_txt[:3200])}\n"
+                    existing_ref = f"\nCÓDIGO ACTUAL DE `{path}` EN EL REPOSITORIO (MEJÓRALO Y ELIMINA CUALQUIER PLACEHOLDER O STUB):\n{sanitize_terms(old_txt[:14000])}\n"
             except Exception:
                 pass
 
@@ -1115,7 +1115,7 @@ def generate_file_with_local_orchestrator(
             try:
                 old_txt = target_f.read_text(encoding="utf-8", errors="replace").strip()
                 if old_txt:
-                    existing_ref = f"\nCÓDIGO ACTUAL DE `{path}` EN EL REPOSITORIO (MEJÓRALO Y ELIMINA CUALQUIER PLACEHOLDER O STUB):\n{old_txt[:3200]}\n"
+                    existing_ref = f"\nCÓDIGO ACTUAL DE `{path}` EN EL REPOSITORIO (MEJÓRALO Y ELIMINA CUALQUIER PLACEHOLDER O STUB):\n{old_txt[:14000]}\n"
             except Exception:
                 pass
 

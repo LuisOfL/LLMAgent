@@ -69,18 +69,22 @@ def classify_user_intent(
         q_low,
     ))
 
-    # Señales de edición / integración sobre la app actual (ej. "agregalo como modelo 3d en la pagina", "ponlo en el html", "cambia el fondo")
-    has_modify_app = bool(re.search(
+    # Señales de edición / integración sobre la app actual (ej. "agregalo como modelo 3d en la pagina", "cambia el titulo a papas", "ponlo en el html")
+    has_modify_verb = bool(re.search(
         r"\b(?:agrega(?:lo|la|le|me)?|agr[eé]ga(?:lo|la|le|me)?|a[nñ]ade(?:lo|la|le)?|a[nñ][aá]de(?:lo|la|le)?|"
         r"pon(?:lo|la|le)?|integra(?:lo|la)?|int[eé]gra(?:lo|la)?|incluye(?:lo|la)?|incl[uú]ye(?:lo|la)?|"
         r"mete(?:lo|la)?|m[eé]te(?:lo|la)?|carga(?:lo|la)?|c[aá]rga(?:lo|la)?|inserta(?:lo|la)?|ins[eé]rta(?:lo|la)?|"
-        r"modifica|actualiza|cambia|edita|arregla|corrige|mejora|muestra(?:lo|la)?|renderiza(?:lo|la)?|"
-        r"add|integrate|insert|update|modify|fix)\b"
-        r"[\w\s,./\-]{0,55}"
-        r"\b(?:p[aá]gina|pagina|web|html|app|aplicaci[oó]n|juego|proyecto|modelo\s*3d|3d|escena|canvas|visor|"
-        r"c[oó]digo|archivo|script|app\.js|index\.html|style\.css|interfaz|bot[oó]n|botones|men[uú]|navbar|fondo|color|estilo|luz|luces|c[aá]mara|glb|gltf)\b",
+        r"modifica|actualiza|cambia(?:le|lo|la)?|edita|arregla|corrige|mejora|reemplaza|sustituye|quita|elimina|borra|muestra(?:lo|la)?|renderiza(?:lo|la)?|"
+        r"add|integrate|insert|update|modify|fix|change|replace|remove|edit)\b",
         q_low,
     ))
+    has_modify_target = bool(re.search(
+        r"\b(?:p[aá]gina|pagina|web|html|app|aplicaci[oó]n|juego|proyecto|modelo\s*3d|3d|escena|canvas|visor|"
+        r"c[oó]digo|archivo|script|app\.js|index\.html|style\.css|interfaz|bot[oó]n|botones|men[uú]|navbar|fondo|color|estilo|luz|luces|c[aá]mara|glb|gltf|"
+        r"t[ií]tulo|titulo|texto|nombre|header|footer|encabezado|secci[oó]n|tarjeta|tabla|lista|imagen|logo|icono|link|enlace|barra|panel|modal|campo|input|h1|h2|p[aá]rrafo)\b",
+        q_low,
+    ))
+    has_modify_app = has_modify_verb and (has_modify_target or _workspace_has_code(workspace_dir) or bool(active_file))
 
     # Señales de descarga directa de archivo de internet
     has_download_verb = bool(re.search(r"\b(?:descarga|descargar|descargue|baja|bajar|download|trae\s+de\s+internet)\b", q_low))

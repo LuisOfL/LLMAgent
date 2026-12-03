@@ -70,6 +70,29 @@ TOOLS = [
             "required": ["workspace_dir", "file_path", "content"]
         },
     },
+    {
+        "name": "apply_search_replace",
+        "description": "Aplica parches quirúrgicos SEARCH/REPLACE sobre un archivo existente (HTML, CSS, JS, Python) sin reescribir el archivo completo.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "workspace_dir": {"type": "string"},
+                "file_path": {"type": "string"},
+                "edits": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "search": {"type": "string"},
+                            "replace": {"type": "string"}
+                        },
+                        "required": ["search", "replace"]
+                    }
+                }
+            },
+            "required": ["workspace_dir", "file_path", "edits"]
+        },
+    },
 ]
 
 IGNORED_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".antigravity_rag", ".audit", "engine", "models"}
@@ -244,6 +267,72 @@ def _write_module(args: Dict[str, Any]) -> Dict[str, Any]:
     return {"success": True, "file_path": rel, "bytes": len(content.encode("utf-8")), "refresh_workspace": True}
 
 
+def _apply_search_replace(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Aplica reemplazos quirúrgicos exactos (con tolerancia a CRLF/espacios al final de línea) sin reescribir el archivo completo."""
+    ws = Path(str(args.get("workspace_dir", "."))).resolve()
+    rel = str(args.get("file_path", ""))
+    edits = args.get("edits") or []
+    target = _safe_target(ws, rel)
+    if not target.exists():
+        return {"success": False, "error": f"Archivo no encontrado: {rel}"}
+    if not edits:
+        return {"success": False, "error": "Lista de parches vacía."}
+
+    original = target.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    updated = original
+    applied = 0
+    lines_added = 0
+    lines_removed = 0
+
+    for ed in edits:
+        search = str(ed.get("search") or "").replace("\r\n", "\n")
+        replace = str(ed.get("replace") or "").replace("\r\n", "\n")
+        if not search.strip():
+            continue
+        if search in updated:
+            updated = updated.replace(search, replace, 1)
+            applied += 1
+            lines_removed += len(search.splitlines())
+            lines_added += len(replace.splitlines())
+        else:
+            # Matching flexible línea por línea ignorando espacios al final
+            s_lines = [l.rstrip() for l in search.strip("\n").splitlines()]
+            u_lines = updated.splitlines()
+            found_idx = -1
+            for i in range(0, len(u_lines) - len(s_lines) + 1):
+                if all(u_lines[i + j].rstrip() == s_lines[j] for j in range(len(s_lines))):
+                    found_idx = i
+                    break
+            if found_idx == -1:
+                return {"success": False, "error": f"Bloque SEARCH no encontrado en {rel}: {search[:80]!r}"}
+            r_lines = replace.strip("\n").splitlines()
+            u_lines[found_idx : found_idx + len(s_lines)] = r_lines
+            updated = "\n".join(u_lines) + ("\n" if updated.endswith("\n") else "")
+            applied += 1
+            lines_removed += len(s_lines)
+            lines_added += len(r_lines)
+
+    if applied == 0:
+        return {"success": False, "error": "No se aplicó ningún bloque SEARCH/REPLACE."}
+
+    if target.suffix.lower() == ".py":
+        try:
+            ast.parse(updated)
+        except SyntaxError as se:
+            return {"success": False, "error": f"El parche quirúrgico generó SyntaxError en línea {se.lineno}: {se.msg}"}
+
+    target.write_text(updated, encoding="utf-8")
+    return {
+        "success": True,
+        "file_path": rel,
+        "blocks_applied": applied,
+        "lines_added": lines_added,
+        "lines_removed": lines_removed,
+        "total_lines": len(updated.splitlines()),
+        "refresh_workspace": True,
+    }
+
+
 if __name__ == "__main__":
     run_stdio_mcp_server(
         "mcp-ast",
@@ -254,5 +343,6 @@ if __name__ == "__main__":
             "read_symbol": _read_symbol,
             "patch_symbol": _patch_symbol,
             "write_module": _write_module,
+            "apply_search_replace": _apply_search_replace,
         },
     )

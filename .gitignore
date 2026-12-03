@@ -15,6 +15,10 @@ benchmarks/last_report.json
 .antigravity_proxy.json
 .antigravity_workspace
 .antigravity_rag/
+.llmagent_checkpoints/
+.llmagent_docs.db
+.llmagent_agents.db
+agent_reports/
 .audit/
 .kombai/
 .env

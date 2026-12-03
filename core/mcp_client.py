@@ -12,7 +12,7 @@ Lee la configuración desde `mcp_servers.json` en la raíz del proyecto usando e
   "mcpServers": {
     "mi_servidor": {
       "command": "python",
-      "args": ["scripts/example_mcp_server.py"],
+      "args": ["mcp_servers/mcp_arch.py"],
       "enabled": true
     }
   }

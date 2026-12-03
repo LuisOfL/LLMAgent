@@ -25,7 +25,7 @@
     }
   </script>
 
-  <link rel="stylesheet" href="style.css?v=4.16">
+  <link rel="stylesheet" href="style.css?v=4.19">
 </head>
 
 <body>
@@ -203,6 +203,26 @@
           <svg class="ico">
             <use href="#i-folder" />
           </svg><span>Explorador</span>
+        </button>
+        <button class="nav-btn" id="act-diff-checkpoints" title="Diff visual en Monaco y Rollback en 1 clic">
+          <svg class="ico">
+            <use href="#i-code" />
+          </svg><span>Diff / Rollback</span>
+        </button>
+        <button class="nav-btn" id="act-live-preview" title="Live Preview con auto-arranque de backend y captura de errores">
+          <svg class="ico">
+            <use href="#i-external" />
+          </svg><span>Live Preview</span>
+        </button>
+        <button class="nav-btn" id="act-docs-rag" title="RAG Universal de Documentos (PDF, DOCX, CSV, MD) en SQLite">
+          <svg class="ico">
+            <use href="#i-file" />
+          </svg><span>Docs RAG</span>
+        </button>
+        <button class="nav-btn" id="act-custom-agents" title="Agentes con memoria persistente y tareas programadas">
+          <svg class="ico">
+            <use href="#i-bolt" />
+          </svg><span>Agentes</span>
         </button>
         <button class="nav-btn" id="act-models-hub" title="Cambiar o descargar modelos GGUF (estilo LM Studio)">
           <svg class="ico">
@@ -901,8 +921,120 @@
     </div>
   </div>
 
+  <!-- MODAL 1: DIFF VISUAL MONACO + CHECKPOINTS / ROLLBACK -->
+  <div id="pro-diff-modal" class="pro-modal hidden">
+    <div class="pro-modal-card wide">
+      <div class="pro-modal-head">
+        <h3>Diff Visual (Monaco) &amp; Checkpoints / Rollback</h3>
+        <div class="pro-head-actions">
+          <button type="button" class="pro-btn primary sm" id="btn-cp-create">+ Nuevo Snapshot</button>
+          <button type="button" class="pro-btn danger sm" id="btn-cp-revert-file">↩ Revertir archivo actual</button>
+          <button type="button" class="pro-btn sm" data-close-modal="pro-diff-modal">Cerrar</button>
+        </div>
+      </div>
+      <div class="pro-diff-layout">
+        <div class="pro-side-col">
+          <div class="pro-section-label">Checkpoints del Workspace</div>
+          <div id="pro-cp-list" class="pro-list"></div>
+        </div>
+        <div class="pro-main-col">
+          <div id="pro-diff-files" class="pro-file-pills"></div>
+          <div id="pro-diff-status" class="pro-status-line">Selecciona un checkpoint para comparar cambios.</div>
+          <div id="pro-diff-host" class="pro-diff-host"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 2: LIVE APP PREVIEW CON AUTO-ARRANQUE Y CAPTURA DE ERRORES -->
+  <div id="pro-preview-modal" class="pro-modal hidden">
+    <div class="pro-modal-card wide">
+      <div class="pro-modal-head">
+        <h3>Live App Preview (Auto-Arranque Backend + Captura de Errores)</h3>
+        <div class="pro-head-actions">
+          <button type="button" class="pro-btn primary sm" id="btn-preview-restart">↻ Reiniciar</button>
+          <button type="button" class="pro-btn danger sm" id="btn-preview-stop">■ Detener</button>
+          <button type="button" class="pro-btn sm" data-close-modal="pro-preview-modal">Cerrar</button>
+        </div>
+      </div>
+      <div id="pro-preview-status" class="pro-status-line">Preparando vista previa...</div>
+      <div id="pro-preview-error-box" class="pro-error-banner hidden">
+        <pre id="pro-preview-error-text"></pre>
+        <button type="button" class="pro-btn danger sm" id="btn-preview-autofix">⚡ Auto-reparar error en el Agente</button>
+      </div>
+      <iframe id="pro-preview-iframe" class="pro-preview-iframe" title="Live App Preview"></iframe>
+      <pre id="pro-preview-logs" class="pro-preview-logs"></pre>
+    </div>
+  </div>
+
+  <!-- MODAL 3: RAG UNIVERSAL DE DOCUMENTOS (PDF, DOCX, CSV, MD, TXT) -->
+  <div id="pro-docs-modal" class="pro-modal hidden">
+    <div class="pro-modal-card">
+      <div class="pro-modal-head">
+        <h3>RAG Universal de Documentos (SQLite Local · Citas de Página)</h3>
+        <button type="button" class="pro-btn sm" data-close-modal="pro-docs-modal">Cerrar</button>
+      </div>
+      <div id="pro-docs-dropzone" class="pro-dropzone">
+        <span>Arrastra aquí archivos <b>PDF, DOCX, CSV, MD o TXT</b> (o haz clic para seleccionar)</span>
+        <input type="file" id="pro-docs-file-input" multiple accept=".pdf,.docx,.csv,.md,.txt,.json,.log" class="hidden">
+      </div>
+      <div id="pro-docs-status" class="pro-status-line">Los documentos indexados se inyectan automáticamente con citas en el chat.</div>
+      <div class="pro-search-row">
+        <input type="text" id="pro-docs-query" placeholder="Probar búsqueda semántica con citas en tus documentos...">
+        <button type="button" class="pro-btn primary sm" id="btn-docs-search">Buscar</button>
+      </div>
+      <div id="pro-docs-results" class="pro-docs-results"></div>
+      <div class="pro-section-label">Documentos Indexados</div>
+      <div id="pro-docs-list" class="pro-list"></div>
+    </div>
+  </div>
+
+  <!-- MODAL 4: AGENTES PERSONALIZADOS CON MEMORIA PERSISTENTE Y TAREAS PROGRAMADAS -->
+  <div id="pro-agents-modal" class="pro-modal hidden">
+    <div class="pro-modal-card wide">
+      <div class="pro-modal-head">
+        <h3>Agentes Locales con Memoria Persistente &amp; Tareas Programadas ($0)</h3>
+        <div class="pro-head-actions">
+          <button type="button" class="pro-btn sm" id="btn-ag-new">+ Nuevo</button>
+          <button type="button" class="pro-btn sm" data-close-modal="pro-agents-modal">Cerrar</button>
+        </div>
+      </div>
+      <div class="pro-diff-layout">
+        <div class="pro-side-col">
+          <div class="pro-section-label">Agentes Guardados</div>
+          <div id="pro-agents-list" class="pro-list"></div>
+          <div class="pro-section-label">Última Salida / Reporte</div>
+          <pre id="pro-agent-output" class="pro-preview-logs"></pre>
+        </div>
+        <div class="pro-main-col pro-form-col">
+          <input type="hidden" id="ag-id">
+          <label class="pro-label">Nombre <input type="text" id="ag-name" placeholder="ej. Auditor Python"></label>
+          <label class="pro-label">Rol <input type="text" id="ag-role" placeholder="ej. Revisión de seguridad y rendimiento"></label>
+          <label class="pro-label">System Prompt <textarea id="ag-system" rows="2"></textarea></label>
+          <label class="pro-label">Tarea a ejecutar <textarea id="ag-task" rows="2"></textarea></label>
+          <label class="pro-label">Memoria persistente <textarea id="ag-memory" rows="3" placeholder="Notas que el agente recordará entre ejecuciones..."></textarea></label>
+          <div class="pro-form-row">
+            <label class="pro-label">Formato reporte
+              <select id="ag-format">
+                <option value="markdown">Markdown (.md)</option>
+                <option value="pdf">PDF (.pdf)</option>
+                <option value="docx">Word (.docx)</option>
+              </select>
+            </label>
+            <label class="pro-label">Programar cada (min, 0=manual)
+              <input type="number" id="ag-schedule" min="0" value="0">
+            </label>
+            <label class="pro-check"><input type="checkbox" id="ag-enabled"> Activo en segundo plano</label>
+          </div>
+          <button type="button" class="pro-btn primary" id="btn-ag-save">Guardar Agente</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/splash3d.js?v=3.1"></script>
-  <script src="app.js?v=4.4"></script>
+  <script src="app.js?v=4.8"></script>
+  <script src="/static/pro_features.js?v=1.1"></script>
 </body>
 
 </html>

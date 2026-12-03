@@ -23,6 +23,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -78,11 +79,33 @@ def has_nvidia_gpu() -> bool:
         return False
 
 
+def has_vulkan_gpu() -> bool:
+    """Detecta GPUs AMD Radeon / Intel Arc / Intel Iris / Vulkan compatibles en Windows o Linux."""
+    try:
+        if platform.system().lower().startswith("win"):
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
+                capture_output=True, text=True, timeout=6,
+            )
+            out = (res.stdout or "").lower()
+            return any(k in out for k in ("radeon", "amd", "intel(r) arc", "intel(r) iris", "uhd graphics", "geforce", "rtx"))
+        if shutil.which("vulkaninfo"):
+            res = subprocess.run(["vulkaninfo", "--summary"], capture_output=True, timeout=5)
+            return res.returncode == 0
+        return Path("/dev/dri/renderD128").exists()
+    except Exception:
+        return False
+
+
 def step_install_requirements(with_playwright: bool = False):
     print("\n=== [1/3] Instalando dependencias Python ===")
+    if sys.version_info < (3, 10):
+        print(f"[ERROR] Se requiere Python 3.10 o superior (tienes {platform.python_version()}).")
+        sys.exit(1)
     if not REQ_FILE.exists():
         print("[!] No se encontró requirements.txt, omitiendo.")
         return
+    subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "pip"], capture_output=True)
     subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", str(REQ_FILE)])
     print("[OK] Dependencias Python listas.")
     if with_playwright:
@@ -95,9 +118,29 @@ def step_install_requirements(with_playwright: bool = False):
             print(f"[!] Aviso: No se pudo instalar Playwright/Chromium ({e}).")
 
 
-def _extract_zip_flat_to_engine(zip_path: Path):
-    """Extrae todos los binarios/DLLs de un zip de llama.cpp dentro de engine/ con permisos normales de usuario."""
-    with zipfile.ZipFile(zip_path, "r") as zf:
+def _extract_archive_flat_to_engine(archive_path: Path):
+    """Extrae todos los binarios/DLLs de un .zip o .tar.gz de llama.cpp dentro de engine/ con permisos normales."""
+    low = archive_path.name.lower()
+    if low.endswith((".tar.gz", ".tgz")):
+        with tarfile.open(archive_path, "r:gz") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                fname = Path(member.name).name
+                if not fname:
+                    continue
+                target = ENGINE_DIR / fname
+                src = tf.extractfile(member)
+                if src is not None:
+                    with src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    try:
+                        os.chmod(target, 0o755 if fname.endswith((".exe", ".dll", ".so", ".dylib")) or fname == "llama-server" else 0o644)
+                    except Exception:
+                        pass
+        return
+
+    with zipfile.ZipFile(archive_path, "r") as zf:
         for member in zf.infolist():
             if member.is_dir():
                 continue
@@ -108,7 +151,7 @@ def _extract_zip_flat_to_engine(zip_path: Path):
             with zf.open(member) as src, open(target, "wb") as dst:
                 shutil.copyfileobj(src, dst)
             try:
-                os.chmod(target, 0o755 if fname.endswith((".exe", ".dll", ".so", ".dylib")) else 0o644)
+                os.chmod(target, 0o755 if fname.endswith((".exe", ".dll", ".so", ".dylib")) or fname == "llama-server" else 0o644)
             except Exception:
                 pass
 
@@ -119,13 +162,20 @@ def step_clean_installation():
     if platform.system().lower().startswith("win"):
         subprocess.run(["taskkill", "/F", "/IM", "llama-server.exe"], capture_output=True)
     for rel in (
-        ".antigravity_rag", ".audit", "__pycache__",
+        ".antigravity_rag", ".audit", ".llmagent_checkpoints", "agent_reports", "__pycache__",
         "core/__pycache__", "core/pipeline/__pycache__",
         "mcp_servers/__pycache__", "utils/__pycache__", "scripts/__pycache__",
     ):
         p = BASE_DIR / rel
         if p.exists():
             shutil.rmtree(p, ignore_errors=True)
+    for db_file in (".llmagent_docs.db", ".llmagent_agents.db"):
+        fp = BASE_DIR / db_file
+        if fp.exists():
+            try:
+                fp.unlink()
+            except Exception:
+                pass
     for d in (ENGINE_DIR, MODELS_DIR):
         if d.exists():
             for item in d.iterdir():
@@ -152,7 +202,9 @@ def step_install_llama_engine(force_mode: str = "auto"):
         return
 
     use_cuda = (force_mode == "cuda") or (force_mode == "auto" and is_win and has_nvidia_gpu())
-    print(f"[*] Plataforma: {platform.system()} ({platform.machine()}) | Aceleración: {'NVIDIA CUDA 12.4' if use_cuda else 'CPU'}")
+    use_vulkan = (force_mode == "vulkan") or (force_mode == "auto" and not use_cuda and has_vulkan_gpu() and platform.system().lower() != "darwin")
+    accel_label = "NVIDIA CUDA 12.4" if use_cuda else ("Vulkan (AMD/Intel/Universal GPU)" if use_vulkan else ("Apple Metal" if platform.system().lower() == "darwin" else "CPU"))
+    print(f"[*] Plataforma: {platform.system()} ({platform.machine()}) | Aceleración: {accel_label}")
     print("[*] Consultando última release oficial de ggml-org/llama.cpp ...")
 
     release = http_get_json("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest", timeout=25.0)
@@ -173,18 +225,27 @@ def step_install_llama_engine(force_mode: str = "auto"):
                 to_download.append(bin_asset)
             if cudart_asset:
                 to_download.append(cudart_asset)
+        elif use_vulkan:
+            vk_asset = next((a for a in assets if "bin-win-vulkan-x64.zip" in a.get("name", "").lower()), None)
+            if vk_asset:
+                to_download.append(vk_asset)
         if not to_download:
             cpu_asset = next((a for a in assets if "bin-win-cpu-x64.zip" in a.get("name", "").lower()), None)
             if cpu_asset:
                 to_download.append(cpu_asset)
     elif platform.system().lower() == "darwin":
-        mac_asset = next((a for a in assets if "bin-macos-arm64.zip" in a.get("name", "").lower()), None)
+        mac_asset = next((a for a in assets if "bin-macos-arm64" in a.get("name", "").lower() and a.get("name", "").lower().endswith((".zip", ".tar.gz"))), None)
         if mac_asset:
             to_download.append(mac_asset)
     else:
-        lin_asset = next((a for a in assets if "bin-ubuntu-x64.zip" in a.get("name", "").lower()), None)
-        if lin_asset:
-            to_download.append(lin_asset)
+        if use_vulkan:
+            vk_lin = next((a for a in assets if "bin-ubuntu-vulkan-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith((".zip", ".tar.gz"))), None)
+            if vk_lin:
+                to_download.append(vk_lin)
+        if not to_download:
+            lin_asset = next((a for a in assets if "bin-ubuntu-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith((".zip", ".tar.gz"))), None)
+            if lin_asset:
+                to_download.append(lin_asset)
 
     if not to_download:
         print("[!] No se encontró un paquete precompilado compatible en GitHub Releases.")
@@ -197,10 +258,10 @@ def step_install_llama_engine(force_mode: str = "auto"):
         for asset in to_download:
             a_name = asset["name"]
             a_url = asset["browser_download_url"]
-            zip_file = tmp_dir / a_name
-            download_file_with_progress(a_url, zip_file, label=a_name)
+            archive_file = tmp_dir / a_name
+            download_file_with_progress(a_url, archive_file, label=a_name)
             print(f"[*] Extrayendo {a_name} en engine/ ...")
-            _extract_zip_flat_to_engine(zip_file)
+            _extract_archive_flat_to_engine(archive_file)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -231,7 +292,8 @@ def step_install_starter_model(model_key: str = "qwen2.5-coder-7b", skip_model: 
 def main():
     parser = argparse.ArgumentParser(description="Instalador automático de LLMAgent (dependencias + llama.cpp + modelo GGUF).")
     parser.add_argument("--cpu", action="store_true", help="Forzar descarga del motor llama.cpp solo CPU.")
-    parser.add_argument("--cuda", action="store_true", help="Forzar descarga del motor llama.cpp con CUDA 12.4.")
+    parser.add_argument("--cuda", action="store_true", help="Forzar descarga del motor llama.cpp con CUDA 12.4 (NVIDIA).")
+    parser.add_argument("--vulkan", action="store_true", help="Forzar descarga del motor llama.cpp con Vulkan (AMD Radeon / Intel Arc / Universal).")
     parser.add_argument("--model", choices=list(STARTER_MODELS.keys()), default="qwen2.5-coder-7b", help="Modelo GGUF inicial a descargar.")
     parser.add_argument("--no-model", action="store_true", help="No descargar modelo ahora (se puede descargar desde la UI).")
     parser.add_argument("--with-playwright", action="store_true", help="Instalar también Playwright + Chromium Headless (opcional).")
@@ -246,7 +308,7 @@ def main():
     print("  LLMAGENT — INSTALADOR AUTOMÁTICO PARA GITHUB")
     print("=" * 68)
 
-    force_mode = "cpu" if args.cpu else ("cuda" if args.cuda else "auto")
+    force_mode = "cpu" if args.cpu else ("cuda" if args.cuda else ("vulkan" if args.vulkan else "auto"))
     step_install_requirements(with_playwright=args.with_playwright)
     step_install_llama_engine(force_mode=force_mode)
     step_install_starter_model(model_key=args.model, skip_model=args.no_model)

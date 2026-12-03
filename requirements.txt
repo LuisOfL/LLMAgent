@@ -20,9 +20,11 @@ primp>=0.8.0
 certifi>=2024.0.0
 PySocks>=1.7.1
 
-# 5. Exportación de Documentos (PDF y Word)
+# 5. Exportación de Documentos (PDF y Word) y RAG Universal de Documentos (SQLite)
 reportlab>=4.0.0
 python-docx>=1.1.0
+pypdf>=4.0.0
+python-multipart>=0.0.9
 
 # 6. Verificación Visual Headless opcional (instalar con: python setup.py --with-playwright)
 # playwright>=1.45.0
