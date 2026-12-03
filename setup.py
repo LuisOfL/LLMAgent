@@ -206,67 +206,82 @@ def step_install_llama_engine(force_mode: str = "auto"):
     use_vulkan = (force_mode == "vulkan") or (force_mode == "auto" and not use_cuda and has_vulkan_gpu() and platform.system().lower() != "darwin")
     accel_label = "NVIDIA CUDA 12.4" if use_cuda else ("Vulkan (AMD/Intel/Universal GPU)" if use_vulkan else ("Apple Metal" if platform.system().lower() == "darwin" else "CPU"))
     print(f"[*] Plataforma: {platform.system()} ({platform.machine()}) | Aceleración: {accel_label}")
-    print("[*] Consultando última release oficial de ggml-org/llama.cpp ...")
+    print("[*] Consultando releases oficiales de ggml-org/llama.cpp ...")
 
-    release = http_get_json("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest", timeout=25.0)
-    assets = release.get("assets") or []
-    tag = release.get("tag_name", "latest")
-    print(f"[*] Release encontrada: {tag}")
+    # Consultar las últimas 15 releases (evita tags sin binarios como v1.1.0 que a veces marcan 'latest')
+    releases_list = http_get_json("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15", timeout=25.0)
+    if isinstance(releases_list, dict):
+        releases_list = [releases_list]
 
-    to_download = []
-    if is_win:
-        if use_cuda:
-            # Buscar cualquier bin-win-cuda-<ver>-x64.zip (ej. 12.4, 12.8, 13.1), excluyendo cudart
-            cuda_bins = []
-            for a in assets:
-                n = a.get("name", "").lower()
-                if "cudart" in n or not n.endswith(".zip"):
-                    continue
-                m = re.search(r"bin-win-cuda-([0-9.]+)-x64\.zip$", n)
-                if m:
-                    cuda_bins.append((m.group(1), a))
-            # Preferir CUDA 12.x (máxima compatibilidad de drivers), si no tomar la versión más reciente
-            chosen_cuda = (
-                next(((v, a) for v, a in cuda_bins if v.startswith("12.")), None)
-                or (cuda_bins[-1] if cuda_bins else None)
-            )
-            if chosen_cuda:
-                c_ver, bin_asset = chosen_cuda
-                to_download.append(bin_asset)
-                cudart_asset = next(
-                    (a for a in assets if "cudart" in a.get("name", "").lower() and f"cuda-{c_ver}" in a.get("name", "").lower() and "win" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")),
-                    None,
+    def _select_assets_for_release(rel_assets):
+        chosen = []
+        if is_win:
+            if use_cuda:
+                cuda_bins = []
+                for a in rel_assets:
+                    n = a.get("name", "").lower()
+                    if "cudart" in n or not n.endswith(".zip"):
+                        continue
+                    m = re.search(r"bin-win-cuda-(?:cu)?([0-9.]+)-x64\.zip$", n)
+                    if m:
+                        cuda_bins.append((m.group(1), a))
+                chosen_cuda = (
+                    next(((v, a) for v, a in cuda_bins if v.startswith("12.")), None)
+                    or (cuda_bins[-1] if cuda_bins else None)
                 )
-                if not cudart_asset:
+                if chosen_cuda:
+                    c_ver, bin_asset = chosen_cuda
+                    chosen.append(bin_asset)
                     cudart_asset = next(
-                        (a for a in assets if "cudart" in a.get("name", "").lower() and "win" in a.get("name", "").lower() and "x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")),
+                        (a for a in rel_assets if "cudart" in a.get("name", "").lower() and c_ver in a.get("name", "").lower() and "win" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")),
                         None,
                     )
-                if cudart_asset:
-                    to_download.append(cudart_asset)
-        elif use_vulkan:
-            vk_asset = next((a for a in assets if "bin-win-vulkan-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
-            if vk_asset:
-                to_download.append(vk_asset)
-        if not to_download:
-            vk_fallback = next((a for a in assets if "bin-win-vulkan-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
-            cpu_asset = next((a for a in assets if "bin-win-cpu-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
-            chosen_fb = vk_fallback if (use_cuda and vk_fallback) else (cpu_asset or vk_fallback)
-            if chosen_fb:
-                to_download.append(chosen_fb)
-    elif platform.system().lower() == "darwin":
-        mac_asset = next((a for a in assets if "bin-macos-arm64" in a.get("name", "").lower() and a.get("name", "").lower().endswith((".zip", ".tar.gz"))), None)
-        if mac_asset:
-            to_download.append(mac_asset)
-    else:
-        if use_vulkan:
-            vk_lin = next((a for a in assets if "bin-ubuntu-vulkan-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith((".zip", ".tar.gz"))), None)
-            if vk_lin:
-                to_download.append(vk_lin)
-        if not to_download:
-            lin_asset = next((a for a in assets if "bin-ubuntu-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith((".zip", ".tar.gz"))), None)
-            if lin_asset:
-                to_download.append(lin_asset)
+                    if not cudart_asset:
+                        cudart_asset = next(
+                            (a for a in rel_assets if "cudart" in a.get("name", "").lower() and "win" in a.get("name", "").lower() and "x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")),
+                            None,
+                        )
+                    if cudart_asset:
+                        chosen.append(cudart_asset)
+            elif use_vulkan:
+                vk_asset = next((a for a in rel_assets if "bin-win-vulkan-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
+                if vk_asset:
+                    chosen.append(vk_asset)
+            if not chosen:
+                vk_fallback = next((a for a in rel_assets if "bin-win-vulkan-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
+                cpu_asset = next((a for a in rel_assets if "bin-win-cpu-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
+                any_win_x64 = next((a for a in rel_assets if "bin-win-" in a.get("name", "").lower() and "x64" in a.get("name", "").lower() and "cudart" not in a.get("name", "").lower() and a.get("name", "").lower().endswith(".zip")), None)
+                chosen_fb = vk_fallback if (use_cuda and vk_fallback) else (cpu_asset or vk_fallback or any_win_x64)
+                if chosen_fb:
+                    chosen.append(chosen_fb)
+        elif platform.system().lower() == "darwin":
+            mac_asset = next((a for a in rel_assets if "bin-macos-arm64" in a.get("name", "").lower() and a.get("name", "").lower().endswith((".zip", ".tar.gz"))), None)
+            if mac_asset:
+                chosen.append(mac_asset)
+        else:
+            if use_vulkan:
+                vk_lin = next((a for a in rel_assets if "bin-ubuntu-vulkan-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith((".zip", ".tar.gz"))), None)
+                if vk_lin:
+                    chosen.append(vk_lin)
+            if not chosen:
+                lin_asset = next((a for a in rel_assets if "bin-ubuntu-x64" in a.get("name", "").lower() and a.get("name", "").lower().endswith((".zip", ".tar.gz"))), None)
+                if lin_asset:
+                    chosen.append(lin_asset)
+        return chosen
+
+    tag = "unknown"
+    to_download = []
+    for rel in releases_list:
+        rel_assets = rel.get("assets") or []
+        if not rel_assets:
+            continue
+        candidate = _select_assets_for_release(rel_assets)
+        if candidate:
+            tag = rel.get("tag_name", "latest")
+            to_download = candidate
+            break
+
+    print(f"[*] Release con binarios seleccionada: {tag}")
 
     if not to_download:
         print("[!] No se encontró un paquete precompilado compatible en GitHub Releases.")
